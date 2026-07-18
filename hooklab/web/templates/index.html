@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hooklab Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.5.0/highlight.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.5.0/styles/github-dark.min.css">
+    <style>
+        .webhook-item { cursor: pointer; transition: background 0.2s; }
+        .webhook-item:hover, .webhook-item.active { background: #f3f4f6; }
+    </style>
+</head>
+<body class="bg-gray-100 h-screen flex overflow-hidden font-sans">
+    
+    <!-- Sidebar -->
+    <div class="w-1/3 bg-white border-r flex flex-col h-full shadow-lg">
+        <div class="p-4 border-b flex justify-between items-center bg-gray-50">
+            <h1 class="text-xl font-bold text-indigo-600 flex items-center">
+                <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                Hooklab
+            </h1>
+            <button onclick="clearWebhooks()" class="text-sm text-red-500 hover:text-red-700 font-semibold px-2 py-1 rounded border border-red-500 hover:bg-red-50">Clear</button>
+        </div>
+        <div id="webhook-list" class="flex-1 overflow-y-auto">
+            <!-- Items injected by JS -->
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <div class="w-2/3 bg-white flex flex-col h-full">
+        <div id="empty-state" class="flex-1 flex items-center justify-center text-gray-500 flex-col">
+            <svg class="w-16 h-16 mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 4H6a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-2m-4-1v8m0 0l3-3m-3 3L9 8m-5 5h2.586a1 1 0 01.707.293l2.414 2.414a1 1 0 00.707.293h3.172a1 1 0 00.707-.293l2.414-2.414a1 1 0 01.707-.293H20"></path></svg>
+            <p class="text-lg">Waiting for webhooks...</p>
+            <p class="text-sm mt-2">Send requests to <code class="bg-gray-100 p-1 rounded">http://localhost:9000/</code></p>
+        </div>
+        
+        <div id="detail-view" class="hidden flex-1 flex flex-col h-full overflow-hidden">
+            <div class="p-6 border-b bg-gray-50 flex justify-between items-start">
+                <div>
+                    <div class="flex items-center space-x-3 mb-2">
+                        <span id="detail-method" class="px-2 py-1 rounded text-sm font-bold bg-blue-100 text-blue-800"></span>
+                        <span id="detail-path" class="text-lg font-mono text-gray-800 break-all"></span>
+                    </div>
+                    <div class="text-sm text-gray-500 flex space-x-4">
+                        <span id="detail-time"></span>
+                        <span id="detail-ip"></span>
+                        <span id="detail-id" class="font-mono text-xs"></span>
+                    </div>
+                </div>
+                <button onclick="copyReplayCommand()" class="bg-indigo-600 text-white px-4 py-2 rounded shadow hover:bg-indigo-700 transition text-sm flex items-center">
+                    <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"></path></svg>
+                    Copy Replay Command
+                </button>
+            </div>
+            
+            <div class="flex-1 overflow-y-auto p-6 space-y-6">
+                <div>
+                    <h3 class="text-sm font-bold text-gray-700 uppercase tracking-wider mb-3">Headers</h3>
+                    <div class="bg-gray-900 rounded-lg p-4 overflow-x-auto shadow-inner">
+                        <pre><code id="detail-headers" class="language-json text-sm"></code></pre>
+                    </div>
+                </div>
+                
+                <div id="query-section" class="hidden">
+                    <h3 class="text-sm font-bold text-gray-700 uppercase tracking-wider mb-3">Query Parameters</h3>
+                    <div class="bg-gray-900 rounded-lg p-4 overflow-x-auto shadow-inner">
+                        <pre><code id="detail-query" class="language-json text-sm"></code></pre>
+                    </div>
+                </div>
+                
+                <div>
+                    <h3 class="text-sm font-bold text-gray-700 uppercase tracking-wider mb-3">Body Payload</h3>
+                    <div class="bg-gray-900 rounded-lg p-4 overflow-x-auto shadow-inner">
+                        <pre><code id="detail-body" class="language-json text-sm"></code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        let webhooks = [];
+        let activeWebhookId = null;
+
+        function fetchWebhooks() {
+            fetch('/_ui/api/webhooks')
+                .then(res => res.json())
+                .then(data => {
+                    webhooks = data;
+                    renderList();
+                });
+        }
+
+        socket.on('new_webhook', (webhook) => {
+            webhooks.unshift(webhook);
+            renderList();
+        });
+
+        socket.on('cleared', () => {
+            webhooks = [];
+            activeWebhookId = null;
+            renderList();
+            showEmptyState();
+        });
+
+        function clearWebhooks() {
+            if(confirm("Clear all received webhooks?")) {
+                fetch('/_ui/api/clear');
+            }
+        }
+
+        function formatTime(ts) {
+            return new Date(ts * 1000).toLocaleTimeString();
+        }
+
+        function renderList() {
+            const listEl = document.getElementById('webhook-list');
+            listEl.innerHTML = '';
+            
+            if (webhooks.length === 0) {
+                listEl.innerHTML = '<div class="p-8 text-center text-gray-400">No requests yet</div>';
+                showEmptyState();
+                return;
+            }
+
+            webhooks.forEach(hook => {
+                const div = document.createElement('div');
+                div.className = `webhook-item p-4 border-b ${hook.id === activeWebhookId ? 'active bg-blue-50 border-l-4 border-blue-500' : 'border-l-4 border-transparent'}`;
+                div.onclick = () => selectWebhook(hook.id);
+                
+                let methodColor = 'text-gray-600';
+                if(hook.method === 'POST') methodColor = 'text-green-600';
+                if(hook.method === 'GET') methodColor = 'text-blue-600';
+                if(hook.method === 'DELETE') methodColor = 'text-red-600';
+
+                div.innerHTML = `
+                    <div class="flex justify-between items-center mb-1">
+                        <span class="font-bold ${methodColor}">${hook.method}</span>
+                        <span class="text-xs text-gray-500">${formatTime(hook.timestamp)}</span>
+                    </div>
+                    <div class="text-sm font-mono truncate text-gray-700">${hook.path}</div>
+                `;
+                listEl.appendChild(div);
+            });
+        }
+
+        function selectWebhook(id) {
+            activeWebhookId = id;
+            const hook = webhooks.find(h => h.id === id);
+            if (!hook) return;
+            
+            renderList(); // update active class
+            
+            document.getElementById('empty-state').classList.add('hidden');
+            document.getElementById('detail-view').classList.remove('hidden');
+            
+            document.getElementById('detail-method').textContent = hook.method;
+            document.getElementById('detail-path').textContent = hook.path;
+            document.getElementById('detail-time').textContent = new Date(hook.timestamp * 1000).toLocaleString();
+            document.getElementById('detail-ip').textContent = 'IP: ' + hook.source_ip;
+            document.getElementById('detail-id').textContent = 'ID: ' + hook.id;
+            
+            // Format Headers
+            document.getElementById('detail-headers').textContent = JSON.stringify(hook.headers, null, 2);
+            
+            // Format Query
+            if (Object.keys(hook.query_params).length > 0) {
+                document.getElementById('query-section').classList.remove('hidden');
+                document.getElementById('detail-query').textContent = JSON.stringify(hook.query_params, null, 2);
+            } else {
+                document.getElementById('query-section').classList.add('hidden');
+            }
+            
+            // Format Body
+            let bodyStr = hook.body || '';
+            try {
+                if (bodyStr) {
+                    const parsed = JSON.parse(bodyStr);
+                    bodyStr = JSON.stringify(parsed, null, 2);
+                } else {
+                    bodyStr = '// No body content';
+                }
+            } catch(e) {}
+            
+            document.getElementById('detail-body').textContent = bodyStr;
+            
+            // Re-run highlighting
+            document.querySelectorAll('pre code').forEach((block) => {
+                hljs.highlightElement(block);
+            });
+        }
+
+        function showEmptyState() {
+            document.getElementById('empty-state').classList.remove('hidden');
+            document.getElementById('detail-view').classList.add('hidden');
+        }
+
+        function copyReplayCommand() {
+            if(!activeWebhookId) return;
+            const cmd = `hooklab replay ${activeWebhookId} http://localhost:8080/target`;
+            navigator.clipboard.writeText(cmd).then(() => {
+                alert('Copied to clipboard: ' + cmd);
+            });
+        }
+
+        fetchWebhooks();
+    </script>
+</body>
+</html>

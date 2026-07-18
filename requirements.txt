@@ -1,0 +1,6 @@
+Flask==3.0.0
+Flask-SocketIO==5.3.6
+requests==2.31.0
+click==8.1.7
+eventlet==0.34.3
+Pygments==2.17.2
